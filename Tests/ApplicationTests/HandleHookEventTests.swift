@@ -86,7 +86,7 @@ private struct HookScenario {
     HookEvent.Kind.promptSubmitted,
     .toolUseStarting,
     .stopped(lastAssistantMessage: "Done."),
-    .notified(.idlePrompt, message: "Claude is waiting for your input"),
+    .notified(.permissionPrompt, message: "Claude needs your permission to use Bash"),
     .choiceQuestionAsked(ChoiceQuestion(text: "Hi or Hello?", options: ["Hi", "Hello"])),
 ])
 func anyEventFromAnUnknownSessionAddsItFromItsFolder(kind: HookEvent.Kind) async {
@@ -206,9 +206,21 @@ func workingAgainClearsTheQuestionAndTheFinishedMark(kind: HookEvent.Kind) async
     let scenario = HookScenario()
     await scenario.send(event(.stopped(lastAssistantMessage: "Hi or Hello?")))
 
-    await scenario.send(event(.notified(.idlePrompt, message: "Claude is waiting for your input")))
+    await scenario.send(event(.notified(.permissionPrompt, message: "Claude needs your permission")))
 
     #expect(scenario.questions.map(\.text) == ["Hi or Hello?"])
+}
+
+@MainActor
+@Test func idlePromptLeavesAFinishedSessionQuiet() async {
+    let scenario = HookScenario()
+    await scenario.send(event(.stopped(lastAssistantMessage: "All tests pass.")))
+
+    await scenario.send(event(.notified(.idlePrompt, message: "Claude is waiting for your input")))
+
+    #expect(scenario.questions.isEmpty)
+    #expect(scenario.store.board.isFinished(SessionID("s-1")))
+    #expect(scenario.announcer.announcement == nil)
 }
 
 @MainActor
@@ -218,7 +230,7 @@ func workingAgainClearsTheQuestionAndTheFinishedMark(kind: HookEvent.Kind) async
     let questionID = scenario.questions[0].id
     SnoozeTicket(store: scenario.store, scheduler: scenario.scheduler).execute(questionID)
 
-    await scenario.send(event(.notified(.idlePrompt, message: "Claude is waiting for your input")))
+    await scenario.send(event(.notified(.permissionPrompt, message: "Claude needs your permission")))
 
     #expect(scenario.questions.map(\.id) == [questionID])
 }

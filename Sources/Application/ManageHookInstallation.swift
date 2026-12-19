@@ -1,21 +1,46 @@
 import Domain
 
-/// Use case: offer to add the island's hooks to Claude Code at launch, and take them out on request.
+/// Use case: offer the island's hooks to Claude Code once at launch, and install or remove them from the menu.
 @MainActor
 public struct ManageHookInstallation {
     private let installer: any HookInstaller
     private let consent: any InstallationConsent
+    private let preferences: any InstallationPreferences
 
-    public init(installer: any HookInstaller, consent: any InstallationConsent) {
+    public init(
+        installer: any HookInstaller,
+        consent: any InstallationConsent,
+        preferences: any InstallationPreferences
+    ) {
         self.installer = installer
         self.consent = consent
+        self.preferences = preferences
     }
 
-    /// Asks first, and changes the settings only when the user agrees.
+    /// True when the hooks are in the settings; an unreadable settings file counts as not installed.
+    public var hooksAreInstalled: Bool {
+        (try? installer.isInstalled()) ?? false
+    }
+
+    /// Asks at launch unless the hooks are installed or the user declined before; a "no" is remembered.
     @discardableResult
-    public func offerInstallation() -> Bool {
+    public func offerInstallationAtLaunch() -> Bool {
         perform {
-            guard try !installer.isInstalled(), consent.userAgreesToInstallHooks() else { return false }
+            guard !preferences.hasDeclinedInstallation, try !installer.isInstalled() else { return false }
+            guard consent.userAgreesToInstallHooks() else {
+                preferences.recordDeclinedInstallation()
+                return false
+            }
+            try installer.install()
+            return true
+        }
+    }
+
+    /// The menu's install item: always asks, whatever the user answered at launch.
+    @discardableResult
+    public func installOnRequest() -> Bool {
+        perform {
+            guard consent.userAgreesToInstallHooks() else { return false }
             try installer.install()
             return true
         }

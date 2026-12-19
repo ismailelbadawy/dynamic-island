@@ -3,13 +3,15 @@ import Sparkle
 import UI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Matches the island's SwiftUI resize animation, so the panel shrinks only after the content has.
     private static let collapseDelay: Duration = .milliseconds(240)
 
     private let composition = CompositionRoot()
     private var islandPanel: NSPanel?
     private var statusItem: NSStatusItem?
+    private var installHooksItem: NSMenuItem?
+    private var removeHooksItem: NSMenuItem?
     private var pendingCollapse: Task<Void, Never>?
     private lazy var updaterController = SPUStandardUpdaterController(
         startingUpdater: Bundle.main.bundleIdentifier != nil,
@@ -74,8 +76,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         IslandPanelFactory.resize(panel, to: islandViewModel.panelSize)
     }
 
+    @objc private func installHooks(_ sender: Any?) {
+        composition.installHooks()
+    }
+
     @objc private func removeHooks(_ sender: Any?) {
         composition.removeHooks()
+    }
+
+    /// Shows "Install" only while the hooks are missing and "Remove" only while they are there.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let isInstalled = composition.hooksAreInstalled
+        installHooksItem?.isHidden = isInstalled
+        removeHooksItem?.isHidden = !isInstalled
     }
 
     private func makeStatusItem() -> NSStatusItem {
@@ -83,6 +96,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.image = NSImage(systemSymbolName: "capsule.fill", accessibilityDescription: "DynamicIsland")
 
         let menu = NSMenu()
+        menu.delegate = self
+        let installHooks = NSMenuItem(
+            title: "Install Claude Code Hooks…",
+            action: #selector(installHooks(_:)),
+            keyEquivalent: ""
+        )
+        installHooks.target = self
+        menu.addItem(installHooks)
+        installHooksItem = installHooks
         let removeHooks = NSMenuItem(
             title: "Remove Claude Code Hooks…",
             action: #selector(removeHooks(_:)),
@@ -90,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         removeHooks.target = self
         menu.addItem(removeHooks)
+        removeHooksItem = removeHooks
         menu.addItem(.separator())
         let updates = NSMenuItem(
             title: "Check for Updates…",

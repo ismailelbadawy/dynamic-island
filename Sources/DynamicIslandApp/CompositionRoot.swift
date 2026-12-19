@@ -38,11 +38,23 @@ final class CompositionRoot {
         IslandView(viewModel: islandViewModel)
     }
 
-    /// Starts listening for hooks, then offers to install them if Claude Code's settings lack them.
+    /// Starts listening for hooks, then offers once to install them if Claude Code's settings lack them.
     func start() {
         guard let credentials = loadCredentials() else { return }
         startHookServer(token: credentials.token)
-        hookInstallation(credentials: credentials).offerInstallation()
+        hookInstallation(credentials: credentials).offerInstallationAtLaunch()
+    }
+
+    var hooksAreInstalled: Bool {
+        guard let credentials = try? HookCredentials.loadOrCreate(in: Self.applicationSupportDirectory) else {
+            return false
+        }
+        return hookInstallation(credentials: credentials).hooksAreInstalled
+    }
+
+    func installHooks() {
+        guard let credentials = loadCredentials() else { return }
+        hookInstallation(credentials: credentials).installOnRequest()
     }
 
     func removeHooks() {
@@ -80,7 +92,11 @@ final class CompositionRoot {
             settingsFileURL: ClaudeSettingsHookInstaller.userSettingsFileURL(),
             definitions: ClaudeHookDefinitions(endpoint: endpoint, credentials: credentials)
         )
-        return ManageHookInstallation(installer: installer, consent: AlertInstallationConsent())
+        return ManageHookInstallation(
+            installer: installer,
+            consent: AlertInstallationConsent(),
+            preferences: UserDefaultsInstallationPreferences()
+        )
     }
 
     private func loadCredentials() -> HookCredentials? {

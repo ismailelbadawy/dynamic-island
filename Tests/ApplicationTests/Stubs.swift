@@ -124,3 +124,16 @@ final class StubInstallationConsent: InstallationConsent {
         reportedFailures.append(failure)
     }
 }
+
+@MainActor
+final class StubInstallationPreferences: InstallationPreferences {
+    private(set) var hasDeclinedInstallation = false
+
+    init(hasDeclinedInstallation: Bool = false) {
+        self.hasDeclinedInstallation = hasDeclinedInstallation
+    }
+
+    func recordDeclinedInstallation() {
+        hasDeclinedInstallation = true
+    }
+}

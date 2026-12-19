@@ -44,10 +44,10 @@ func otherEventsAreHttpHooksWithTokenAndEnvironmentHeaders(event: String) throws
     #expect(http["timeout"] == .number(expectedTimeout))
 }
 
-@Test func notificationOnlyListensToWaitingTypes() throws {
+@Test func notificationOnlyListensToPermissionPrompts() throws {
     let group = try #require(definitions.groups.first { $0.event == "Notification" }?.group)
 
-    #expect(group["matcher"] == .string("permission_prompt|idle_prompt"))
+    #expect(group["matcher"] == .string("permission_prompt"))
 }
 
 @Test func islandHandlersAreRecognisedWhateverTheirPortButOthersAreNot() {

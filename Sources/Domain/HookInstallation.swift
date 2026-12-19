@@ -24,3 +24,10 @@ public struct InstallationFailure: Error, Equatable, Sendable {
         self.message = message
     }
 }
+
+/// Port: remembers the user's answer to the install offer, so declining it once is enough.
+@MainActor
+public protocol InstallationPreferences {
+    var hasDeclinedInstallation: Bool { get }
+    func recordDeclinedInstallation()
+}

@@ -117,53 +117,93 @@ private func storeWithWaitingWebQuestion() -> SessionBoardStore {
 }
 
 @MainActor
-@Test func installationIsOfferedAndDoneOnlyWithConsent() {
+private struct InstallationScenario {
     let installer = StubHookInstaller()
     let consent = StubInstallationConsent()
-    consent.agrees = false
+    let preferences: StubInstallationPreferences
 
-    #expect(!ManageHookInstallation(installer: installer, consent: consent).offerInstallation())
-    #expect(installer.installCount == 0)
+    init(hasDeclinedBefore: Bool = false) {
+        preferences = StubInstallationPreferences(hasDeclinedInstallation: hasDeclinedBefore)
+    }
 
-    consent.agrees = true
-    #expect(ManageHookInstallation(installer: installer, consent: consent).offerInstallation())
-    #expect(installer.installCount == 1)
+    var manage: ManageHookInstallation {
+        ManageHookInstallation(installer: installer, consent: consent, preferences: preferences)
+    }
 }
 
 @MainActor
-@Test func installedHooksAreNotOfferedAgain() {
-    let installer = StubHookInstaller()
-    installer.installed = true
-    let consent = StubInstallationConsent()
+@Test func launchOfferInstallsOnlyWithConsent() {
+    let scenario = InstallationScenario()
 
-    ManageHookInstallation(installer: installer, consent: consent).offerInstallation()
+    #expect(scenario.manage.offerInstallationAtLaunch())
 
-    #expect(consent.installQuestions == 0)
-    #expect(installer.installCount == 0)
+    #expect(scenario.consent.installQuestions == 1)
+    #expect(scenario.installer.installCount == 1)
+    #expect(scenario.manage.hooksAreInstalled)
+}
+
+@MainActor
+@Test func decliningAtLaunchIsRememberedAndNeverAskedAgainAtLaunch() {
+    let scenario = InstallationScenario()
+    scenario.consent.agrees = false
+
+    #expect(!scenario.manage.offerInstallationAtLaunch())
+    #expect(scenario.preferences.hasDeclinedInstallation)
+
+    scenario.consent.agrees = true
+    #expect(!scenario.manage.offerInstallationAtLaunch())
+    #expect(scenario.consent.installQuestions == 1)
+    #expect(scenario.installer.installCount == 0)
+}
+
+@MainActor
+@Test func installedHooksAreNotOfferedAtLaunch() {
+    let scenario = InstallationScenario()
+    scenario.installer.installed = true
+
+    scenario.manage.offerInstallationAtLaunch()
+
+    #expect(scenario.consent.installQuestions == 0)
+    #expect(!scenario.preferences.hasDeclinedInstallation)
+}
+
+@MainActor
+@Test func menuInstallStillAsksAndWorksAfterDecliningAtLaunch() {
+    let scenario = InstallationScenario(hasDeclinedBefore: true)
+    scenario.consent.agrees = false
+    #expect(!scenario.manage.installOnRequest())
+    #expect(scenario.installer.installCount == 0)
+
+    scenario.consent.agrees = true
+    #expect(scenario.manage.installOnRequest())
+
+    #expect(scenario.consent.installQuestions == 2)
+    #expect(scenario.installer.installCount == 1)
 }
 
 @MainActor
 @Test func removalAsksFirst() {
-    let installer = StubHookInstaller()
-    installer.installed = true
-    let consent = StubInstallationConsent()
-    consent.agrees = false
-    let manage = ManageHookInstallation(installer: installer, consent: consent)
+    let scenario = InstallationScenario()
+    scenario.installer.installed = true
+    scenario.consent.agrees = false
 
-    manage.removeInstallation()
-    #expect(installer.uninstallCount == 0)
+    scenario.manage.removeInstallation()
+    #expect(scenario.installer.uninstallCount == 0)
 
-    consent.agrees = true
-    manage.removeInstallation()
-    #expect(installer.uninstallCount == 1)
+    scenario.consent.agrees = true
+    scenario.manage.removeInstallation()
+    #expect(scenario.installer.uninstallCount == 1)
+    #expect(!scenario.manage.hooksAreInstalled)
 }
 
 @MainActor
 @Test func installationFailureIsReportedToTheUser() {
-    let installer = StubHookInstaller()
-    installer.failure = InstallationFailure(message: "not valid JSON")
-    let consent = StubInstallationConsent()
+    let scenario = InstallationScenario()
+    scenario.installer.failure = InstallationFailure(message: "not valid JSON")
 
-    #expect(!ManageHookInstallation(installer: installer, consent: consent).offerInstallation())
-    #expect(consent.reportedFailures == [InstallationFailure(message: "not valid JSON")])
+    #expect(!scenario.manage.offerInstallationAtLaunch())
+    #expect(!scenario.manage.installOnRequest())
+    #expect(!scenario.manage.hooksAreInstalled)
+    #expect(scenario.consent.reportedFailures.count == 2)
+    #expect(!scenario.preferences.hasDeclinedInstallation)
 }

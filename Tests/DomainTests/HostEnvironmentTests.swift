@@ -44,8 +44,9 @@ import Testing
     #expect(host.application == .other(bundleIdentifier: nil))
 }
 
-@Test func onlyPermissionAndIdlePromptsMeanTheSessionWaits() {
+@Test func onlyPermissionPromptsMeanTheSessionWaits() {
     #expect(NotificationType(rawValue: "permission_prompt").meansWaitingForUser)
-    #expect(NotificationType(rawValue: "idle_prompt").meansWaitingForUser)
+    #expect(NotificationType(rawValue: "idle_prompt") == .idlePrompt)
+    #expect(!NotificationType(rawValue: "idle_prompt").meansWaitingForUser)
     #expect(!NotificationType(rawValue: "auth_success").meansWaitingForUser)
 }

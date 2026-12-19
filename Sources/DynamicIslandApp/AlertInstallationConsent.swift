@@ -15,8 +15,8 @@ struct AlertInstallationConsent: InstallationConsent {
             starts, ends, finishes, or waits for you, and so you can allow or deny tools from the island.
 
             The hooks only talk to this Mac (127.0.0.1:\(HookEndpoint.defaultPort)). A backup of the file is \
-            saved next to it first, and your other settings and hooks stay as they are. You can remove the \
-            hooks again from the menu bar.
+            saved next to it first, and your other settings and hooks stay as they are. You can add or remove the \
+            hooks later from the menu bar.
             """
         alert.addButton(withTitle: "Add Hooks")
         alert.addButton(withTitle: "Not Now")

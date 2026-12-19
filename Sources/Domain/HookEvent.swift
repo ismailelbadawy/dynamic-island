@@ -66,11 +66,11 @@ public enum NotificationType: Equatable, Sendable {
     }
 
     /// True for the notifications that mean the session waits for the user.
+    ///
+    /// `idle_prompt` is left out: it only repeats, a minute later, that a session finished, and finished sessions
+    /// stay quiet.
     public var meansWaitingForUser: Bool {
-        switch self {
-        case .permissionPrompt, .idlePrompt: true
-        case .other: false
-        }
+        self == .permissionPrompt
     }
 }
 

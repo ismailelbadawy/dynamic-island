@@ -30,7 +30,7 @@ public struct ClaudeHookDefinitions: Sendable {
             ("PermissionRequest", group(handler: httpHandler(timeout: Self.permissionTimeoutSeconds))),
             (
                 "Notification",
-                group(matcher: "permission_prompt|idle_prompt", handler: httpHandler(timeout: Self.quickTimeoutSeconds))
+                group(matcher: "permission_prompt", handler: httpHandler(timeout: Self.quickTimeoutSeconds))
             ),
             ("Stop", group(handler: httpHandler(timeout: Self.quickTimeoutSeconds))),
         ]
