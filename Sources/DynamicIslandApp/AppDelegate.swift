@@ -4,15 +4,12 @@ import UI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    /// Matches the island's SwiftUI resize animation, so the panel shrinks only after the content has.
-    private static let collapseDelay: Duration = .milliseconds(240)
-
     private let composition = CompositionRoot()
     private var islandPanel: NSPanel?
+    private var mouseTracker: IslandMouseTracker?
     private var statusItem: NSStatusItem?
     private var installHooksItem: NSMenuItem?
     private var removeHooksItem: NSMenuItem?
-    private var pendingCollapse: Task<Void, Never>?
     private lazy var updaterController = SPUStandardUpdaterController(
         startingUpdater: Bundle.main.bundleIdentifier != nil,
         updaterDelegate: nil,
@@ -29,14 +26,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         islandViewModel.updateNotchSize(IslandPanelFactory.notchSize(of: NSScreen.main))
         let panel = IslandPanelFactory.makePanel(
             rootView: composition.makeIslandView(),
-            size: islandViewModel.panelSize,
-            onHoverChange: { islandViewModel.hoverChanged($0) }
+            canvasSize: islandViewModel.layout.canvasSize
         )
         panel.orderFrontRegardless()
         islandPanel = panel
-        islandViewModel.onPanelSizeChange = { [weak self] size in
-            self?.resizeIsland(to: size)
-        }
+        let tracker = IslandMouseTracker(
+            panel: panel,
+            islandSize: { islandViewModel.panelSize },
+            onHoverChange: { islandViewModel.hoverChanged($0) }
+        )
+        mouseTracker = tracker
+        // The island animates inside the fixed panel; only whether the cursor is over it can change.
+        islandViewModel.onPanelSizeChange = { _ in tracker.update() }
+        tracker.start()
         statusItem = makeStatusItem()
         NotificationCenter.default.addObserver(
             self,
@@ -47,33 +49,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         composition.start()
     }
 
-    /// Grows the panel at once, before SwiftUI draws the larger state, and shrinks it only after
-    /// the content has finished collapsing, so nothing is ever clipped by the panel edges.
-    private func resizeIsland(to size: CGSize) {
-        guard let panel = islandPanel else { return }
-        pendingCollapse?.cancel()
-        let current = panel.frame.size
-        let fitsBoth = NSSize(width: max(current.width, size.width), height: max(current.height, size.height))
-        if fitsBoth != current {
-            IslandPanelFactory.resize(panel, to: fitsBoth)
-        }
-        guard fitsBoth != size else { return }
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            IslandPanelFactory.resize(panel, to: size)
-            return
-        }
-        pendingCollapse = Task { @MainActor in
-            try? await Task.sleep(for: Self.collapseDelay)
-            guard !Task.isCancelled else { return }
-            IslandPanelFactory.resize(panel, to: size)
-        }
-    }
-
     @objc private func screenParametersChanged(_ notification: Notification) {
         guard let panel = islandPanel else { return }
         let islandViewModel = composition.islandViewModel
         islandViewModel.updateNotchSize(IslandPanelFactory.notchSize(of: panel.screen ?? NSScreen.main))
-        IslandPanelFactory.resize(panel, to: islandViewModel.panelSize)
+        IslandPanelFactory.resize(panel, to: islandViewModel.layout.canvasSize)
+        mouseTracker?.update()
     }
 
     @objc private func installHooks(_ sender: Any?) {

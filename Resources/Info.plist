@@ -24,6 +24,8 @@
 	<string>__MIN_MACOS__</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>DynamicIsland controls Music and Spotify (previous, play/pause, next) and shows the playing track's artwork.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

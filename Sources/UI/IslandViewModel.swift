@@ -4,7 +4,8 @@ import Domain
 import Observation
 
 /// Drives the island: calm chips when nothing waits, a short banner when a question arrives,
-/// and a "take a number" ticket card on hover.
+/// a "take a number" ticket card on hover, and the media, keep-awake and Claude rows when a hover finds
+/// nothing waiting.
 @MainActor
 @Observable
 public final class IslandViewModel {
@@ -49,6 +50,13 @@ public final class IslandViewModel {
         }
     }
 
+    /// Which rows sit in the hovered island.
+    public enum StatusRow: Equatable, CaseIterable {
+        case media
+        case keepAwake
+        case claude
+    }
+
     /// What the island shows; hovering a waiting queue always wins over the banner.
     public enum Presentation: Equatable {
         /// Nothing waits: a grey dot and the number of working sessions, kept small beside the notch.
@@ -56,7 +64,10 @@ public final class IslandViewModel {
         /// At least one question waits: the session chips, rings and "N wait" counter.
         case compact
         case banner(Banner)
+        /// Hovered with a question waiting: the ticket on top, the media and keep-awake rows under it.
         case ticket(Ticket)
+        /// Hovered with nothing waiting: the media, keep-awake and Claude rows.
+        case status
     }
 
     public private(set) var board = SessionBoard() {
@@ -71,6 +82,22 @@ public final class IslandViewModel {
     public private(set) var layout = IslandLayout(notchSize: nil) {
         didSet { reportPanelSizeIfChanged() }
     }
+    public private(set) var media = MediaStatus.nothingPlaying(lastTrack: nil) {
+        didSet {
+            reportPanelSizeIfChanged()
+            let artwork = media.track?.artwork
+            guard artwork != thumbnailSource else { return }
+            thumbnailSource = artwork
+            mediaArtwork = artwork.flatMap(ArtworkThumbnail.make(from:))
+            mediaAccent = mediaArtwork.flatMap(ArtworkThumbnail.accentColor(of:))
+        }
+    }
+    /// The current track's artwork, decoded once and scaled down to the media row's tile.
+    public private(set) var mediaArtwork: CGImage?
+    /// The artwork's colour, lifted to read on black; tints the waveform. `nil` without artwork.
+    public private(set) var mediaAccent: ArtworkAccent?
+    @ObservationIgnored private var thumbnailSource: Artwork?
+    public private(set) var keepAwake = KeepAwakeStatus(hold: nil, otherHolderNames: [], preferredDuration: .oneHour)
 
     /// Called synchronously whenever `panelSize` changes, so the panel resizes before SwiftUI draws the new state.
     @ObservationIgnored public var onPanelSizeChange: ((CGSize) -> Void)?
@@ -79,22 +106,38 @@ public final class IslandViewModel {
     private let snoozeTicket: SnoozeTicket
     private let openTerminal: OpenTerminal
     private let answerPermission: AnswerPermission
+    private let controlMedia: ControlMedia
+    private let keepMacAwake: KeepMacAwake
+    private let openSessionFromStatus: OpenSessionFromStatus
 
     public init(
         store: SessionBoardStore,
         announceNewQuestions: AnnounceNewQuestions,
         snoozeTicket: SnoozeTicket,
         openTerminal: OpenTerminal,
-        answerPermission: AnswerPermission
+        answerPermission: AnswerPermission,
+        mediaStore: MediaStore,
+        controlMedia: ControlMedia,
+        keepMacAwake: KeepMacAwake,
+        openSessionFromStatus: OpenSessionFromStatus
     ) {
         self.snoozeTicket = snoozeTicket
         self.openTerminal = openTerminal
         self.answerPermission = answerPermission
+        self.controlMedia = controlMedia
+        self.keepMacAwake = keepMacAwake
+        self.openSessionFromStatus = openSessionFromStatus
         store.subscribe { [weak self] board in
             self?.board = board
         }
         announceNewQuestions.subscribe { [weak self] question in
             self?.announcement = question
+        }
+        mediaStore.subscribe { [weak self] status in
+            self?.media = status
+        }
+        keepMacAwake.subscribe { [weak self] status in
+            self?.keepAwake = status
         }
     }
 
@@ -134,8 +177,9 @@ public final class IslandViewModel {
     }
 
     public var presentation: Presentation {
-        if isHovering, let ticket = frontTicket {
-            return .ticket(ticket)
+        if isHovering {
+            if let ticket = frontTicket { return .ticket(ticket) }
+            return .status
         }
         if let banner {
             return .banner(banner)
@@ -149,7 +193,39 @@ public final class IslandViewModel {
         return false
     }
 
-    private var banner: Banner? {
+    /// True while the hovered island (the ticket card or the status rows) is open.
+    public var isShowingHoveredContent: Bool {
+        switch presentation {
+        case .ticket, .status: true
+        case .quiet, .compact, .banner: false
+        }
+    }
+
+    /// The rows under the ticket, or on their own when nothing waits. The ticket already covers Claude.
+    public var statusRows: [StatusRow] {
+        isShowingHoveredContent ? hoveredStatusRows : []
+    }
+
+    /// The rows a hover would show right now. The island keeps them laid out while closed, so opening it
+    /// only fades them in instead of building them on the first frame of the animation.
+    public var hoveredStatusRows: [StatusRow] {
+        frontTicket == nil ? [.media, .keepAwake, .claude] : [.media, .keepAwake]
+    }
+
+    /// The size a hover would open the island to right now.
+    public var hoveredSize: CGSize {
+        guard let ticket = frontTicket else {
+            return layout.statusSize(rowCount: hoveredStatusRows.count)
+        }
+        return layout.ticketSize(
+            hasNextInLine: ticket.nextInLine != nil,
+            hasOptions: !ticket.options.isEmpty,
+            statusRowCount: hoveredStatusRows.count
+        )
+    }
+
+    /// The banner for the newest question, while it is being announced.
+    public var banner: Banner? {
         guard let question = announcement, let session = board.session(withID: question.sessionID) else {
             return nil
         }
@@ -161,13 +237,13 @@ public final class IslandViewModel {
     public var panelSize: CGSize {
         switch presentation {
         case .quiet:
-            layout.quietSize
+            layout.quietSize(showsMedia: showsMediaOnCompactIsland)
         case .compact:
             layout.compactSize
         case .banner:
             layout.bannerSize
-        case .ticket(let ticket):
-            layout.ticketSize(hasNextInLine: ticket.nextInLine != nil, hasOptions: !ticket.options.isEmpty)
+        case .ticket, .status:
+            hoveredSize
         }
     }
 
@@ -177,6 +253,9 @@ public final class IslandViewModel {
     }
 
     public func hoverChanged(_ isHovering: Bool) {
+        if isHovering && !self.isHovering {
+            keepMacAwake.refreshOtherHolders()
+        }
         self.isHovering = isHovering
     }
 
@@ -209,10 +288,147 @@ public final class IslandViewModel {
         snoozeTicket.execute(ticket.question.id)
     }
 
+    // MARK: Status rows
+
+    public func sendMediaCommand(_ command: MediaCommand) {
+        controlMedia.execute(command)
+    }
+
+    public func toggleKeepAwake() {
+        keepMacAwake.toggle()
+    }
+
+    public func keepAwake(for duration: KeepAwakeDuration) {
+        keepMacAwake.turnOn(for: duration)
+    }
+
+    /// The pill lit up: the running hold's duration.
+    public func isSelectedKeepAwakeDuration(_ duration: KeepAwakeDuration) -> Bool {
+        keepAwake.hold?.duration == duration
+    }
+
+    public var keepAwakeLook: KeepAwakeLook {
+        if keepAwake.isOn { return .heldByIsland }
+        return keepAwake.otherHolderNames.isEmpty ? .off : .heldByAnotherApp
+    }
+
+    public var keepAwakeTitle: String {
+        switch keepAwakeLook {
+        case .heldByIsland: "Keeping awake"
+        case .heldByAnotherApp: "Awake (another app)"
+        case .off: "Keep awake"
+        }
+    }
+
+    public func keepAwakeDetail(at now: ContinuousClock.Instant) -> String {
+        if let hold = keepAwake.hold {
+            guard let remaining = hold.remaining(at: now) else { return "Until you turn it off" }
+            return "\(KeepAwakeTimeFormatter.label(for: remaining)) left"
+        }
+        guard !keepAwake.otherHolderNames.isEmpty else { return "Off, the Mac sleeps as usual" }
+        return "Held by \(ListFormatter.joined(keepAwake.otherHolderNames))"
+    }
+
+    /// The track stays on the row when it pauses or its player quits; only a fresh start says "Nothing playing".
+    public var mediaTitle: String {
+        media.track?.title ?? "Nothing playing"
+    }
+
+    public var mediaDetail: String {
+        switch media {
+        case .playing(let track):
+            Self.byline(of: track)
+        case .paused(let track):
+            "\(Self.byline(of: track)) · Paused"
+        case .nothingPlaying(let lastTrack?):
+            "Last played in \(lastTrack.player.displayName)"
+        case .nothingPlaying(lastTrack: nil):
+            "Play something in Music or Spotify"
+        }
+    }
+
+    private static func byline(of track: Track) -> String {
+        track.artist.isEmpty ? track.player.displayName : track.artist
+    }
+
+    /// The quiet and compact island show the track's artwork and waveform while a player holds a track,
+    /// playing or paused, so pausing never makes the media disappear.
+    public var showsMediaOnCompactIsland: Bool {
+        switch media {
+        case .playing, .paused: true
+        case .nothingPlaying: false
+        }
+    }
+
+    /// The artwork belongs to a track no player holds any more, so the row shows it dimmed.
+    public var isMediaArtworkFromClosedPlayer: Bool {
+        if case .nothingPlaying = media { return true }
+        return false
+    }
+
+    public var compactMediaAccessibilityLabel: String {
+        guard let track = media.track else { return "" }
+        let state = isMediaPlaying ? "Playing" : "Paused"
+        return "\(state): \(track.title) by \(Self.byline(of: track))"
+    }
+
+    public var isMediaPlaying: Bool {
+        if case .playing = media { return true }
+        return false
+    }
+
+    /// Previous and next make sense only while a player holds a track.
+    public var showsSkipControls: Bool {
+        if case .nothingPlaying = media { return false }
+        return true
+    }
+
+    /// With nothing playing, Play needs a player to resume.
+    public var canPlayOrPause: Bool {
+        media.track != nil
+    }
+
+    public var sessionCounts: SessionCounts {
+        board.counts
+    }
+
+    public var claudeSummary: String {
+        let counts = board.counts
+        let parts = [(counts.working, "working"), (counts.waiting, "waiting"), (counts.done, "done")]
+            .filter { $0.0 > 0 }
+            .map { "\($0.0) \($0.1)" }
+        return parts.isEmpty ? "No sessions" : parts.joined(separator: " · ")
+    }
+
+    public var canOpenSessionFromStatus: Bool {
+        board.sessionToOpen != nil
+    }
+
+    public func openSessionFromStatusRow() {
+        guard canOpenSessionFromStatus else { return }
+        isHovering = false
+        openSessionFromStatus.execute()
+    }
+
     private func reportPanelSizeIfChanged() {
         let size = panelSize
         guard size != lastReportedPanelSize else { return }
         lastReportedPanelSize = size
         onPanelSizeChange?(size)
+    }
+}
+
+/// The keep-awake row's cup: yellow while the island holds the Mac awake, orange while only another app does.
+public enum KeepAwakeLook: Equatable, Sendable {
+    case heldByIsland
+    case heldByAnotherApp
+    case off
+}
+
+/// "Safari", "Safari and caffeinate", "Keynote, Safari and caffeinate".
+enum ListFormatter {
+    static func joined(_ names: [String]) -> String {
+        guard names.count > 1, let last = names.last else { return names.first ?? "" }
+        return names.dropLast().joined(separator: ", ") + " and " + last
     }
 }

@@ -46,3 +46,20 @@ private let notch = CGSize(width: 185, height: 32)
 @Test func quietIslandWithoutNotchIsASmallPill() {
     #expect(IslandLayout(notchSize: nil).quietSize == CGSize(width: 72, height: 32))
 }
+
+@Test(arguments: [nil, notch, CGSize(width: 400, height: 38)])
+func theFixedCanvasHoldsEveryStateWithRoomToOvershoot(notchSize: CGSize?) {
+    let layout = IslandLayout(notchSize: notchSize)
+    let margin = IslandLayout.canvasOvershootMargin
+    let states = [
+        layout.quietSize,
+        layout.compactSize,
+        layout.bannerSize,
+        layout.ticketSize(hasNextInLine: true, hasOptions: true, statusRowCount: 2),
+        layout.statusSize(rowCount: 3),
+    ]
+    for state in states {
+        #expect(layout.canvasSize.width >= state.width + 2 * margin)
+        #expect(layout.canvasSize.height >= state.height + margin)
+    }
+}

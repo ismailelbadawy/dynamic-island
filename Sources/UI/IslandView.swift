@@ -5,8 +5,7 @@ import SwiftUI
 public struct IslandView: View {
     @State private var viewModel: IslandViewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private static let resizeDuration = 0.22
+    @State private var shownBanner: IslandViewModel.Banner?
 
     public init(viewModel: IslandViewModel) {
         _viewModel = State(initialValue: viewModel)
@@ -14,54 +13,99 @@ public struct IslandView: View {
 
     public var body: some View {
         let size = viewModel.panelSize
-        let shape = UnevenRoundedRectangle(bottomLeadingRadius: cornerRadius, bottomTrailingRadius: cornerRadius)
+        let layout = viewModel.layout
+        let shape = UnevenRoundedRectangle(
+            bottomLeadingRadius: cornerRadius,
+            bottomTrailingRadius: cornerRadius,
+            style: .continuous
+        )
+        // Every state stays built and laid out at its own final size; a change of state only fades one layer
+        // out and another in while the shape morphs. Building views (and their AppKit backing) on the first
+        // frame of an animation is what made it stutter, and a fixed size per layer means nothing reflows.
         ZStack(alignment: .top) {
             shape.fill(.black)
-            content
-                .frame(width: size.width, height: size.height, alignment: .top)
-                // Old content leaves at once and new content appears only once the shape has finished
-                // resizing, so two states are never on screen together.
-                .transition(contentTransition)
-                .id(contentIdentity)
+            layer(.quiet, size: layout.quietSize(showsMedia: viewModel.showsMediaOnCompactIsland)) { quietContent }
+            layer(.compact, size: layout.compactSize) { compactContent }
+            layer(.banner, size: layout.bannerSize) { bannerContent }
+            layer(.hovered, size: viewModel.hoveredSize) { hoveredContent }
         }
-        .frame(width: size.width, height: size.height)
+        // Top-aligned: the stack is as big as its largest layer, and every layer hangs from the top edge.
+        .frame(width: size.width, height: size.height, alignment: .top)
         .clipShape(shape)
+        // Flattened into one Metal-drawn layer: SwiftUI otherwise backs the island with many AppKit views and
+        // adds and removes them as states fade, which cost a dropped frame at the start of each animation.
+        .drawingGroup()
+        // The panel never resizes: it is a fixed transparent canvas and the island is drawn at its top centre.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea()
-        .animation(reduceMotion ? nil : .easeInOut(duration: Self.resizeDuration), value: viewModel.panelSize)
+        .animation(reduceMotion ? nil : morphAnimation, value: size)
+        .onChange(of: viewModel.banner, initial: true) { _, banner in
+            // The banner layer keeps the last banner while it fades out.
+            if let banner { shownBanner = banner }
+        }
+    }
+
+    private enum Layer {
+        case quiet, compact, banner, hovered
+    }
+
+    private var visibleLayer: Layer {
+        switch viewModel.presentation {
+        case .quiet: .quiet
+        case .compact: .compact
+        case .banner: .banner
+        case .ticket, .status: .hovered
+        }
+    }
+
+    private func layer(_ layer: Layer, size: CGSize, @ViewBuilder content: () -> some View) -> some View {
+        content()
+            .frame(width: size.width, height: size.height, alignment: .top)
+            .modifier(IslandContentVisibility(isVisible: visibleLayer == layer, reduceMotion: reduceMotion))
+    }
+
+    /// Opening states spring out with a small overshoot, like the iPhone's island; closing ones settle without one.
+    private var morphAnimation: Animation {
+        switch viewModel.presentation {
+        case .banner, .ticket, .status: IslandMotion.expand
+        case .quiet, .compact: IslandMotion.collapse
+        }
     }
 
     @ViewBuilder
-    private var content: some View {
-        switch viewModel.presentation {
-        case .ticket(let ticket):
-            TicketCardView(viewModel: viewModel, ticket: ticket)
+    private var bannerContent: some View {
+        if let shownBanner {
+            BannerView(banner: shownBanner)
                 .padding(.top, viewModel.layout.contentTopInset)
-        case .banner(let banner):
-            BannerView(banner: banner)
-                .padding(.top, viewModel.layout.contentTopInset)
-        case .quiet:
-            quietContent
-        case .compact:
-            compactContent
         }
     }
 
-    /// Changes whenever a different layout is shown, so SwiftUI swaps the content instead of morphing it.
-    private var contentIdentity: String {
-        switch viewModel.presentation {
-        case .quiet: "quiet"
-        case .compact: "compact"
-        case .banner(let banner): "banner-\(banner.session.id.rawValue)"
-        case .ticket(let ticket): "ticket-\(ticket.question.id.rawValue)"
+    /// The ticket for the front question, if any, above the status rows.
+    private var hoveredContent: some View {
+        VStack(spacing: 0) {
+            if let ticket = viewModel.frontTicket {
+                VStack(spacing: 0) {
+                    TicketCardView(viewModel: viewModel, ticket: ticket)
+                    Spacer(minLength: 0)
+                    Rectangle().fill(.white.opacity(0.08)).frame(height: 1).padding(.horizontal, 20)
+                }
+                .transition(contentTransition)
+                .id(ticket.question.id.rawValue)
+            }
+            StatusRowsView(viewModel: viewModel)
         }
+        .padding(.top, viewModel.layout.contentTopInset)
     }
 
+    /// The old state fades and blurs out quickly while the shape starts to move, and the new one blurs and
+    /// fades in as the shape reaches it, so the two never compete and the island is never an empty blob.
     private var contentTransition: AnyTransition {
         guard !reduceMotion else { return .identity }
-        return .asymmetric(
-            insertion: .opacity.animation(.easeOut(duration: 0.12).delay(Self.resizeDuration)),
-            removal: .identity
+        return AnyTransition(
+            AsymmetricTransition(
+                insertion: IslandContentTransition.hidden.animation(IslandMotion.contentIn),
+                removal: IslandContentTransition.leaving.animation(IslandMotion.contentOut)
+            )
         )
     }
 
@@ -70,12 +114,65 @@ public struct IslandView: View {
         case .quiet: viewModel.layout.notchSize == nil ? 16 : 10
         case .compact: viewModel.layout.notchSize == nil ? 14 : 12
         case .banner: 16
-        case .ticket: 22
+        case .ticket, .status: 22
         }
     }
 
     @ViewBuilder
     private var quietContent: some View {
+        if viewModel.showsMediaOnCompactIsland {
+            quietMediaContent
+        } else {
+            quietSessionContent
+        }
+    }
+
+    /// While a track plays or is paused: its artwork (and the working count) left of the notch, the waveform right.
+    @ViewBuilder
+    private var quietMediaContent: some View {
+        let leading = HStack(spacing: 5) {
+            CompactArtworkView(image: viewModel.mediaArtwork, isPlaying: viewModel.isMediaPlaying)
+            if !viewModel.board.sessions.isEmpty {
+                Text(viewModel.workingSessionCountLabel)
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.quietGrey)
+                    .fixedSize()
+            }
+        }
+        Group {
+            if let notchSize = viewModel.layout.notchSize {
+                HStack(spacing: 0) {
+                    leading.frame(width: IslandLayout.quietMediaSideWidth)
+                    Color.clear.frame(width: notchSize.width)
+                    compactWaveform.frame(width: IslandLayout.quietMediaSideWidth)
+                }
+                .frame(height: notchSize.height)
+            } else {
+                HStack(spacing: 8) {
+                    leading
+                    Spacer(minLength: 0)
+                    compactWaveform
+                }
+                .padding(.horizontal, 10)
+                .frame(height: IslandLayout.quietMediaSizeWithoutNotch.height)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            "\(viewModel.compactMediaAccessibilityLabel). \(viewModel.workingSessionCountLabel) sessions working, nothing waiting"
+        )
+    }
+
+    private var compactWaveform: some View {
+        WaveformView(
+            isPlaying: viewModel.isMediaPlaying,
+            tint: viewModel.mediaAccent.map { Color($0) } ?? .white
+        )
+    }
+
+    @ViewBuilder
+    private var quietSessionContent: some View {
         let dot = Circle().fill(Color.quietGrey).frame(width: 7, height: 7)
         let count = Text(viewModel.workingSessionCountLabel)
             .font(.system(size: 12, weight: .medium))
@@ -110,7 +207,7 @@ public struct IslandView: View {
                     .padding(.leading, 14)
                     .frame(width: IslandLayout.compactSideWidth, alignment: .leading)
                 Color.clear.frame(width: notchSize.width)
-                waitingCounter
+                trailingCompactItems
                     .padding(.trailing, 14)
                     .frame(width: IslandLayout.compactSideWidth, alignment: .trailing)
             }
@@ -119,10 +216,22 @@ public struct IslandView: View {
             HStack(spacing: 6) {
                 chipRow
                 Spacer(minLength: 8)
-                waitingCounter
+                trailingCompactItems
             }
             .padding(.horizontal, 14)
             .frame(height: IslandLayout.compactSizeWithoutNotch.height)
+        }
+    }
+
+    /// The waveform, while a track plays or is paused, then the "N wait" counter.
+    private var trailingCompactItems: some View {
+        HStack(spacing: 8) {
+            if viewModel.showsMediaOnCompactIsland {
+                compactWaveform
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(viewModel.compactMediaAccessibilityLabel)
+            }
+            waitingCounter
         }
     }
 
@@ -186,6 +295,7 @@ struct BannerView: View {
 struct TicketCardView: View {
     let viewModel: IslandViewModel
     let ticket: IslandViewModel.Ticket
+    @Environment(\.isIslandContentVisible) private var isVisible
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -272,7 +382,8 @@ struct TicketCardView: View {
                 .foregroundStyle(.white)
                 .lineLimit(1)
             Spacer(minLength: 12)
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
+            // Ticks every second only while the card can be seen.
+            TimelineView(.periodic(from: .now, by: isVisible ? 1 : 3600)) { _ in
                 Text(viewModel.waitingLabel(for: ticket, at: .now))
                     .font(.system(size: 12))
                     .monospacedDigit()
@@ -293,6 +404,7 @@ struct ChipView: View {
     let chip: IslandViewModel.Chip
     let diameter: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isIslandContentVisible) private var isVisible
     @State private var isRingDimmed = false
 
     var body: some View {
@@ -318,7 +430,7 @@ struct ChipView: View {
                 }
             }
             .opacity(chip.isWaiting ? 1 : 0.45)
-            .task(id: chip.isWaiting && !reduceMotion) { updateRingPulse() }
+            .task(id: pulses) { updateRingPulse() }
             .accessibilityLabel(accessibilityLabel)
     }
 
@@ -328,8 +440,13 @@ struct ChipView: View {
         return chip.monogram
     }
 
+    /// Hidden chips (in the closed island's laid-out hovered content) do not pulse, so they cost no frames.
+    private var pulses: Bool {
+        chip.isWaiting && !reduceMotion && isVisible
+    }
+
     private func updateRingPulse() {
-        guard chip.isWaiting, !reduceMotion else {
+        guard pulses else {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) { isRingDimmed = false }
@@ -355,5 +472,33 @@ struct IslandButtonStyle: ButtonStyle {
             )
             .opacity(configuration.isPressed ? 0.7 : 1)
             .contentShape(Capsule())
+    }
+}
+
+/// The track's artwork beside the notch: a small rounded tile that dims a little while paused.
+struct CompactArtworkView: View {
+    let image: CGImage?
+    let isPlaying: Bool
+    var side: CGFloat = 18
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                Image(systemName: "music.note")
+                    .font(.system(size: side * 0.55, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.white.opacity(0.14))
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: side * 0.28, style: .continuous))
+        .opacity(isPlaying ? 1 : 0.7)
+        .animation(.easeInOut(duration: 0.3), value: isPlaying)
+        .accessibilityHidden(true)
     }
 }

@@ -137,3 +137,36 @@ final class StubInstallationPreferences: InstallationPreferences {
         hasDeclinedInstallation = true
     }
 }
+
+@MainActor
+final class SpyMediaPlayerController: MediaPlayerController {
+    private(set) var sent: [(MediaCommand, MediaPlayer)] = []
+
+    func send(_ command: MediaCommand, to player: MediaPlayer) {
+        sent.append((command, player))
+    }
+}
+
+@MainActor
+final class StubSleepPreventer: SleepPreventer {
+    var grants = true
+    private(set) var isPreventingSleep = false
+
+    func preventSleep() -> Bool {
+        isPreventingSleep = grants
+        return grants
+    }
+
+    func allowSleep() {
+        isPreventingSleep = false
+    }
+}
+
+@MainActor
+final class StubPowerAssertionMonitor: PowerAssertionMonitor {
+    var records: [PowerAssertionRecord] = []
+
+    func assertionsHeldByOtherProcesses() -> [PowerAssertionRecord] {
+        records
+    }
+}

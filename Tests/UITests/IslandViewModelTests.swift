@@ -11,17 +11,28 @@ private struct IslandScenario {
     let scheduler = ManualScheduler()
     let announcer: AnnounceNewQuestions
     let pendingPermissions: PendingPermissions
+    let mediaStore = MediaStore()
+    let mediaController = SpyMediaPlayerController()
+    let preventer = StubSleepPreventer()
+    let monitor = StubPowerAssertionMonitor()
+    let keepMacAwake: KeepMacAwake
     let viewModel: IslandViewModel
 
     init() {
         announcer = AnnounceNewQuestions(store: store, scheduler: scheduler)
         pendingPermissions = PendingPermissions(scheduler: scheduler)
+        let openTerminal = OpenTerminal(store: store, navigator: navigator)
+        keepMacAwake = KeepMacAwake(preventer: preventer, monitor: monitor, scheduler: scheduler)
         viewModel = IslandViewModel(
             store: store,
             announceNewQuestions: announcer,
             snoozeTicket: SnoozeTicket(store: store, scheduler: scheduler),
-            openTerminal: OpenTerminal(store: store, navigator: navigator),
-            answerPermission: AnswerPermission(store: store, pendingPermissions: pendingPermissions)
+            openTerminal: openTerminal,
+            answerPermission: AnswerPermission(store: store, pendingPermissions: pendingPermissions),
+            mediaStore: mediaStore,
+            controlMedia: ControlMedia(store: mediaStore, controller: mediaController),
+            keepMacAwake: keepMacAwake,
+            openSessionFromStatus: OpenSessionFromStatus(store: store, openTerminal: openTerminal)
         )
     }
 }
@@ -55,7 +66,9 @@ private struct IslandScenario {
     #expect(scenario.viewModel.isExpanded)
     #expect(scenario.viewModel.frontTicket?.question == Fixture.webQuestion)
     #expect(scenario.viewModel.frontTicket?.nextInLine == Fixture.api)
-    #expect(scenario.viewModel.panelSize == scenario.viewModel.layout.ticketSize(hasNextInLine: true))
+    #expect(
+        scenario.viewModel.panelSize == scenario.viewModel.layout.ticketSize(hasNextInLine: true, statusRowCount: 2)
+    )
 }
 
 @MainActor
@@ -66,18 +79,21 @@ private struct IslandScenario {
     scenario.viewModel.hoverChanged(true)
 
     #expect(scenario.viewModel.frontTicket?.nextInLine == nil)
-    #expect(scenario.viewModel.panelSize == scenario.viewModel.layout.ticketSize(hasNextInLine: false))
+    #expect(
+        scenario.viewModel.panelSize == scenario.viewModel.layout.ticketSize(hasNextInLine: false, statusRowCount: 2)
+    )
 }
 
 @MainActor
-@Test func hoverWithNothingWaitingStaysQuiet() {
+@Test func hoverWithNothingWaitingOpensTheThreeStatusRows() {
     let scenario = IslandScenario()
 
     scenario.viewModel.hoverChanged(true)
 
     #expect(!scenario.viewModel.isExpanded)
-    #expect(scenario.viewModel.presentation == .quiet)
-    #expect(scenario.viewModel.panelSize == scenario.viewModel.layout.quietSize)
+    #expect(scenario.viewModel.presentation == .status)
+    #expect(scenario.viewModel.statusRows == [.media, .keepAwake, .claude])
+    #expect(scenario.viewModel.panelSize == scenario.viewModel.layout.statusSize(rowCount: 3))
 }
 
 @MainActor
@@ -201,7 +217,9 @@ private struct IslandScenario {
     scenario.viewModel.hoverChanged(true)
 
     #expect(scenario.viewModel.isExpanded)
-    #expect(scenario.viewModel.panelSize == scenario.viewModel.layout.ticketSize(hasNextInLine: false))
+    #expect(
+        scenario.viewModel.panelSize == scenario.viewModel.layout.ticketSize(hasNextInLine: false, statusRowCount: 2)
+    )
 }
 
 @MainActor
@@ -251,7 +269,8 @@ private struct IslandScenario {
     let layout = scenario.viewModel.layout
     #expect(
         reported == [
-            layout.bannerSize, layout.ticketSize(hasNextInLine: false), layout.bannerSize, layout.compactSize,
+            layout.bannerSize, layout.ticketSize(hasNextInLine: false, statusRowCount: 2), layout.bannerSize,
+            layout.compactSize,
         ]
     )
 }
@@ -348,7 +367,8 @@ private let bashRequest = PermissionRequest(toolName: "Bash", detail: "npm test"
 
     #expect(scenario.viewModel.frontTicket?.options == ["Hi", "Hello"])
     #expect(
-        scenario.viewModel.panelSize == scenario.viewModel.layout.ticketSize(hasNextInLine: false, hasOptions: true)
+        scenario.viewModel.panelSize
+            == scenario.viewModel.layout.ticketSize(hasNextInLine: false, hasOptions: true, statusRowCount: 2)
     )
 }
 

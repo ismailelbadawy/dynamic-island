@@ -19,6 +19,12 @@ extension Color {
 
     /// The calm grey of the quiet state, when no session waits.
     static let quietGrey = Color(ChipColor(hex: 0x8A8A8E))
+
+    /// The cup and pills while the island itself keeps the Mac awake.
+    static let keepAwakeYellow = Color(ChipColor(hex: 0xFFD60A))
+
+    /// The cup while only another app keeps the Mac awake.
+    static let keepAwakeOrange = Color(ChipColor(hex: 0xFF9F0A))
 }
 
 extension ChipColor {

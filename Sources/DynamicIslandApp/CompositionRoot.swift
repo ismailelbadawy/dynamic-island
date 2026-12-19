@@ -15,6 +15,8 @@ final class CompositionRoot {
     let islandViewModel: IslandViewModel
 
     private let store = SessionBoardStore()
+    private let mediaStore = MediaStore()
+    private let watchNowPlaying: WatchNowPlaying
     private let announceNewQuestions: AnnounceNewQuestions
     private let handleHookEvent: HandleHookEvent
     private let endpoint = HookEndpoint()
@@ -25,12 +27,22 @@ final class CompositionRoot {
         let pendingPermissions = PendingPermissions(scheduler: scheduler)
         handleHookEvent = HandleHookEvent(store: store, pendingPermissions: pendingPermissions)
         announceNewQuestions = AnnounceNewQuestions(store: store, scheduler: scheduler)
+        watchNowPlaying = WatchNowPlaying(source: PlayerNotificationNowPlayingSource(), store: mediaStore)
+        let openTerminal = OpenTerminal(store: store, navigator: HostTerminalNavigator())
         islandViewModel = IslandViewModel(
             store: store,
             announceNewQuestions: announceNewQuestions,
             snoozeTicket: SnoozeTicket(store: store, scheduler: scheduler),
-            openTerminal: OpenTerminal(store: store, navigator: HostTerminalNavigator()),
-            answerPermission: AnswerPermission(store: store, pendingPermissions: pendingPermissions)
+            openTerminal: openTerminal,
+            answerPermission: AnswerPermission(store: store, pendingPermissions: pendingPermissions),
+            mediaStore: mediaStore,
+            controlMedia: ControlMedia(store: mediaStore, controller: AppleScriptMediaPlayerController()),
+            keepMacAwake: KeepMacAwake(
+                preventer: IOKitSleepPreventer(),
+                monitor: IOKitPowerAssertionMonitor(),
+                scheduler: scheduler
+            ),
+            openSessionFromStatus: OpenSessionFromStatus(store: store, openTerminal: openTerminal)
         )
     }
 
@@ -38,8 +50,9 @@ final class CompositionRoot {
         IslandView(viewModel: islandViewModel)
     }
 
-    /// Starts listening for hooks, then offers once to install them if Claude Code's settings lack them.
+    /// Starts following the media players and listening for hooks, then offers once to install them if Claude Code's settings lack them.
     func start() {
+        watchNowPlaying.start()
         guard let credentials = loadCredentials() else { return }
         startHookServer(token: credentials.token)
         hookInstallation(credentials: credentials).offerInstallationAtLaunch()
