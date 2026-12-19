@@ -1,13 +1,105 @@
+import AppKit
 import Application
+import Domain
+import Foundation
 import Infrastructure
 import SwiftUI
 import UI
+import os
 
 /// The only place where concrete adapters are wired to use cases and views.
 @MainActor
-struct CompositionRoot {
+final class CompositionRoot {
+    private static let logger = Logger(subsystem: "com.ismailelbadawy.dynamic", category: "app")
+
+    let islandViewModel: IslandViewModel
+
+    private let store = SessionBoardStore()
+    private let announceNewQuestions: AnnounceNewQuestions
+    private let handleHookEvent: HandleHookEvent
+    private let endpoint = HookEndpoint()
+    private var hookServer: LocalHookServer?
+
+    init() {
+        let scheduler = TaskDelayScheduler()
+        let pendingPermissions = PendingPermissions(scheduler: scheduler)
+        handleHookEvent = HandleHookEvent(store: store, pendingPermissions: pendingPermissions)
+        announceNewQuestions = AnnounceNewQuestions(store: store, scheduler: scheduler)
+        islandViewModel = IslandViewModel(
+            store: store,
+            announceNewQuestions: announceNewQuestions,
+            snoozeTicket: SnoozeTicket(store: store, scheduler: scheduler),
+            openTerminal: OpenTerminal(store: store, navigator: HostTerminalNavigator()),
+            answerPermission: AnswerPermission(store: store, pendingPermissions: pendingPermissions)
+        )
+    }
+
     func makeIslandView() -> some View {
-        let loadContent = LoadIslandContent(source: EmptyContentSource())
-        return IslandView(viewModel: IslandViewModel(loadContent: loadContent))
+        IslandView(viewModel: islandViewModel)
+    }
+
+    /// Starts listening for hooks, then offers to install them if Claude Code's settings lack them.
+    func start() {
+        guard let credentials = loadCredentials() else { return }
+        startHookServer(token: credentials.token)
+        hookInstallation(credentials: credentials).offerInstallation()
+    }
+
+    func removeHooks() {
+        guard let credentials = loadCredentials() else { return }
+        hookInstallation(credentials: credentials).removeInstallation()
+    }
+
+    private func startHookServer(token: String) {
+        let handleHookEvent = handleHookEvent
+        let server = LocalHookServer(
+            port: endpoint.port,
+            token: token,
+            handler: HookRequestHandler.make { event in await handleHookEvent.handle(event) }
+        )
+        hookServer = server
+        Task {
+            do {
+                try await server.start()
+            } catch {
+                Self.logger.error(
+                    "Could not listen for Claude Code hooks: \(error.localizedDescription, privacy: .public)"
+                )
+                AlertInstallationConsent().report(
+                    InstallationFailure(
+                        message: "DynamicIsland could not listen on port \(self.endpoint.port), so it will not hear "
+                            + "from Claude Code. Another app may be using that port.\n\n\(error.localizedDescription)"
+                    )
+                )
+            }
+        }
+    }
+
+    private func hookInstallation(credentials: HookCredentials) -> ManageHookInstallation {
+        let installer = ClaudeSettingsHookInstaller(
+            settingsFileURL: ClaudeSettingsHookInstaller.userSettingsFileURL(),
+            definitions: ClaudeHookDefinitions(endpoint: endpoint, credentials: credentials)
+        )
+        return ManageHookInstallation(installer: installer, consent: AlertInstallationConsent())
+    }
+
+    private func loadCredentials() -> HookCredentials? {
+        do {
+            return try HookCredentials.loadOrCreate(in: Self.applicationSupportDirectory)
+        } catch {
+            AlertInstallationConsent().report(
+                InstallationFailure(
+                    message: "DynamicIsland could not create its hook token: \(error.localizedDescription)"
+                )
+            )
+            return nil
+        }
+    }
+
+    private static var applicationSupportDirectory: URL {
+        let base =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("DynamicIsland", isDirectory: true)
     }
 }
