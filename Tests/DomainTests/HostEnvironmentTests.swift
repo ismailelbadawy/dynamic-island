@@ -32,6 +32,17 @@ import Testing
     #expect(host.application == .other(bundleIdentifier: "com.googlecode.iterm2"))
 }
 
+@Test func sessionsAreLabelledByWhereTheyRun() {
+    #expect(HostEnvironment(claudeCodeEntrypoint: "claude-vscode").application.source == .visualStudioCodeExtension)
+    #expect(HostEnvironment(termProgram: "vscode").application.source == .visualStudioCodeTerminal)
+    #expect(HostEnvironment(termProgram: "Apple_Terminal").application.source == .terminal)
+    #expect(
+        HostEnvironment(termProgram: "iTerm.app", bundleIdentifier: "com.googlecode.iterm2").application.source
+            == .terminal
+    )
+    #expect(HostEnvironment().application.source == .terminal)
+}
+
 @Test func emptyValuesCountAsMissing() {
     let host = HostEnvironment(
         termProgram: "",

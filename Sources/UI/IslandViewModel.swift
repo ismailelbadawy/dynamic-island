@@ -50,6 +50,27 @@ public final class IslandViewModel {
         }
     }
 
+    /// One session in the hovered island's session list.
+    public struct SessionListItem: Equatable, Identifiable {
+        public let session: Session
+        public let activity: SessionActivity
+        /// What the session waits on, or "Working" / "Done".
+        public let detail: String
+
+        public var id: SessionID { session.id }
+        public var source: SessionSource { session.source }
+
+        public var chip: Chip {
+            Chip(
+                id: session.id,
+                monogram: session.monogram,
+                color: session.color,
+                isWaiting: activity == .waiting,
+                isFinished: activity == .done
+            )
+        }
+    }
+
     /// Which rows sit in the hovered island.
     public enum StatusRow: Equatable, CaseIterable {
         case media
@@ -74,6 +95,10 @@ public final class IslandViewModel {
         didSet { reportPanelSizeIfChanged() }
     }
     public private(set) var isHovering = false {
+        didSet { reportPanelSizeIfChanged() }
+    }
+    /// The Claude row was clicked with several sessions running: the hovered island lists them.
+    public private(set) var isSessionListOpen = false {
         didSet { reportPanelSizeIfChanged() }
     }
     public private(set) var announcement: Question? {
@@ -109,6 +134,12 @@ public final class IslandViewModel {
     private let controlMedia: ControlMedia
     private let keepMacAwake: KeepMacAwake
     private let openSessionFromStatus: OpenSessionFromStatus
+    private let scheduler: any DelayScheduler
+    /// The collapse waiting out `collapseDelay` after the mouse left; a return within it cancels it.
+    @ObservationIgnored private var pendingCollapse: (any ScheduledAction)?
+
+    /// How long the island stays open after the mouse leaves, so a brief slip past its edge does not close it.
+    public static let collapseDelay: Duration = .milliseconds(400)
 
     public init(
         store: SessionBoardStore,
@@ -119,8 +150,10 @@ public final class IslandViewModel {
         mediaStore: MediaStore,
         controlMedia: ControlMedia,
         keepMacAwake: KeepMacAwake,
-        openSessionFromStatus: OpenSessionFromStatus
+        openSessionFromStatus: OpenSessionFromStatus,
+        scheduler: any DelayScheduler
     ) {
+        self.scheduler = scheduler
         self.snoozeTicket = snoozeTicket
         self.openTerminal = openTerminal
         self.answerPermission = answerPermission
@@ -214,6 +247,9 @@ public final class IslandViewModel {
 
     /// The size a hover would open the island to right now.
     public var hoveredSize: CGSize {
+        if showsSessionList {
+            return layout.sessionListSize(rowCount: sessionListItems.count)
+        }
         guard let ticket = frontTicket else {
             return layout.statusSize(rowCount: hoveredStatusRows.count)
         }
@@ -253,10 +289,26 @@ public final class IslandViewModel {
     }
 
     public func hoverChanged(_ isHovering: Bool) {
-        if isHovering && !self.isHovering {
+        if isHovering {
+            pendingCollapse?.cancel()
+            pendingCollapse = nil
+            guard !self.isHovering else { return }
             keepMacAwake.refreshOtherHolders()
+            self.isHovering = true
+            return
         }
-        self.isHovering = isHovering
+        guard self.isHovering, pendingCollapse == nil else { return }
+        pendingCollapse = scheduler.schedule(after: Self.collapseDelay) { [weak self] in
+            self?.endHover()
+        }
+    }
+
+    /// Closes the hovered island now, dropping any collapse still waiting.
+    private func endHover() {
+        pendingCollapse?.cancel()
+        pendingCollapse = nil
+        isSessionListOpen = false
+        isHovering = false
     }
 
     public func waitingLabel(for ticket: Ticket, at now: ContinuousClock.Instant) -> String {
@@ -265,7 +317,7 @@ public final class IslandViewModel {
 
     public func openFrontTicketTerminal() {
         guard let ticket = frontTicket else { return }
-        isHovering = false
+        endHover()
         openTerminal.execute(ticket.session.id)
     }
 
@@ -310,6 +362,24 @@ public final class IslandViewModel {
     public var keepAwakeLook: KeepAwakeLook {
         if keepAwake.isOn { return .heldByIsland }
         return keepAwake.otherHolderNames.isEmpty ? .off : .heldByAnotherApp
+    }
+
+    /// The quiet and compact island show a small cup while the Mac is kept awake, by the island or another app.
+    public var showsKeepAwakeOnCompactIsland: Bool {
+        keepAwakeLook != .off
+    }
+
+    public var compactKeepAwakeAccessibilityLabel: String {
+        switch keepAwakeLook {
+        case .heldByIsland: "Keeping the Mac awake"
+        case .heldByAnotherApp: "Kept awake by \(ListFormatter.joined(keepAwake.otherHolderNames))"
+        case .off: ""
+        }
+    }
+
+    /// Asks macOS again who else keeps the Mac awake, so the closed island's cup stays current.
+    public func refreshKeepAwakeHolders() {
+        keepMacAwake.refreshOtherHolders()
     }
 
     public var keepAwakeTitle: String {
@@ -404,10 +474,82 @@ public final class IslandViewModel {
         board.sessionToOpen != nil
     }
 
+    /// With one session the Claude row opens it; with several it lists them, to pick one.
     public func openSessionFromStatusRow() {
         guard canOpenSessionFromStatus else { return }
-        isHovering = false
+        if board.sessions.count > 1 {
+            isSessionListOpen = true
+            return
+        }
+        endHover()
         openSessionFromStatus.execute()
+    }
+
+    /// The Claude row lists the sessions rather than opening one straight away.
+    public var claudeRowOpensSessionList: Bool {
+        board.sessions.count > 1
+    }
+
+    // MARK: Session list
+
+    /// True while the hovered island lists the sessions. A question that starts waiting takes over with its
+    /// ticket, and the list closes on its own when fewer than two sessions are left.
+    public var showsSessionList: Bool {
+        isSessionListOpen && isHovering && frontTicket == nil && board.sessions.count > 1
+    }
+
+    /// Waiting sessions first, then finished, then working; start order within each.
+    public var allSessionListItems: [SessionListItem] {
+        let order: [SessionActivity] = [.waiting, .done, .working]
+        return board.sessions
+            .map { session in
+                let activity = board.activity(of: session.id)
+                return SessionListItem(session: session, activity: activity, detail: detail(of: session, activity))
+            }
+            .enumerated()
+            .sorted {
+                let left = order.firstIndex(of: $0.element.activity) ?? 0
+                let right = order.firstIndex(of: $1.element.activity) ?? 0
+                return (left, $0.offset) < (right, $1.offset)
+            }
+            .map(\.element)
+    }
+
+    /// The sessions the list has room for.
+    public var sessionListItems: [SessionListItem] {
+        Array(allSessionListItems.prefix(IslandLayout.maximumSessionListRows))
+    }
+
+    /// The summary under the list's title, counting sessions the list has no room for.
+    public var sessionListSummary: String {
+        let hidden = board.sessions.count - sessionListItems.count
+        return hidden > 0 ? "\(claudeSummary) · \(hidden) more" : claudeSummary
+    }
+
+    public func closeSessionList() {
+        isSessionListOpen = false
+    }
+
+    /// Brings the chosen session's editor or terminal to the front and closes the island.
+    public func openSession(_ sessionID: SessionID) {
+        endHover()
+        openTerminal.execute(sessionID)
+    }
+
+    private func detail(of session: Session, _ activity: SessionActivity) -> String {
+        switch activity {
+        case .working:
+            return "Working"
+        case .done:
+            return "Done"
+        case .waiting:
+            guard let question = board.questions(askedBy: session.id).first else { return "Waiting" }
+            if case .permission(let request, _) = question.kind {
+                return "Allow \(request.toolName)?"
+            }
+            let firstLine = question.text.split(separator: "\n", omittingEmptySubsequences: true).first ?? ""
+            return firstLine.isEmpty ? "Waiting" : String(firstLine)
+        }
     }
 
     private func reportPanelSizeIfChanged() {

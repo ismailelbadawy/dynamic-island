@@ -10,7 +10,7 @@ private func makeViewModel(
     mediaStore: MediaStore = MediaStore(),
     monitor: StubPowerAssertionMonitor = StubPowerAssertionMonitor(),
     navigator: SpyTerminalNavigator = SpyTerminalNavigator()
-) -> (IslandViewModel, KeepMacAwake) {
+) -> (IslandViewModel, KeepMacAwake, ManualScheduler) {
     let scheduler = ManualScheduler()
     let openTerminal = OpenTerminal(store: store, navigator: navigator)
     let keepMacAwake = KeepMacAwake(preventer: StubSleepPreventer(), monitor: monitor, scheduler: scheduler)
@@ -23,15 +23,16 @@ private func makeViewModel(
         mediaStore: mediaStore,
         controlMedia: ControlMedia(store: mediaStore, controller: SpyMediaPlayerController()),
         keepMacAwake: keepMacAwake,
-        openSessionFromStatus: OpenSessionFromStatus(store: store, openTerminal: openTerminal)
+        openSessionFromStatus: OpenSessionFromStatus(store: store, openTerminal: openTerminal),
+        scheduler: scheduler
     )
-    return (viewModel, keepMacAwake)
+    return (viewModel, keepMacAwake, scheduler)
 }
 
 @MainActor
 @Test func aWaitingTicketKeepsMediaAndKeepAwakeUnderItButNotClaude() {
     let store = Fixture.storeWithStartedSessions()
-    let (viewModel, _) = makeViewModel(store: store)
+    let (viewModel, _, _) = makeViewModel(store: store)
     Fixture.ask(Fixture.webQuestion, in: store)
 
     viewModel.hoverChanged(true)
@@ -46,9 +47,10 @@ private func makeViewModel(
 
 @MainActor
 @Test func leavingTheIslandHidesTheStatusRows() {
-    let (viewModel, _) = makeViewModel()
+    let (viewModel, _, scheduler) = makeViewModel()
     viewModel.hoverChanged(true)
     viewModel.hoverChanged(false)
+    scheduler.advance(by: IslandViewModel.collapseDelay)
 
     #expect(viewModel.presentation == .quiet)
     #expect(viewModel.statusRows.isEmpty)
@@ -57,7 +59,7 @@ private func makeViewModel(
 @MainActor
 @Test func mediaRowShowsTheTrackOrTheLastOneHeard() {
     let mediaStore = MediaStore()
-    let (viewModel, _) = makeViewModel(mediaStore: mediaStore)
+    let (viewModel, _, _) = makeViewModel(mediaStore: mediaStore)
     #expect(viewModel.mediaTitle == "Nothing playing")
     #expect(viewModel.mediaDetail == "Play something in Music or Spotify")
     #expect(!viewModel.canPlayOrPause)
@@ -86,7 +88,7 @@ private func makeViewModel(
 @MainActor
 @Test func keepAwakeRowTellsTheIslandsHoldFromAnotherApps() {
     let monitor = StubPowerAssertionMonitor()
-    let (viewModel, keepMacAwake) = makeViewModel(monitor: monitor)
+    let (viewModel, keepMacAwake, _) = makeViewModel(monitor: monitor)
     #expect(viewModel.keepAwakeLook == .off)
     #expect(viewModel.keepAwakeTitle == "Keep awake")
 
@@ -109,24 +111,162 @@ private func makeViewModel(
 }
 
 @MainActor
-@Test func claudeRowCountsSessionsAndOpensOne() {
-    let store = Fixture.storeWithStartedSessions()
+@Test func closedIslandShowsTheKeepAwakeCupWhileTheMacIsKeptAwake() {
+    let monitor = StubPowerAssertionMonitor()
+    let (viewModel, keepMacAwake, _) = makeViewModel(monitor: monitor)
+    #expect(!viewModel.showsKeepAwakeOnCompactIsland)
+
+    viewModel.keepAwake(for: .oneHour)
+    #expect(viewModel.showsKeepAwakeOnCompactIsland)
+    #expect(viewModel.compactKeepAwakeAccessibilityLabel == "Keeping the Mac awake")
+
+    keepMacAwake.turnOff()
+    #expect(!viewModel.showsKeepAwakeOnCompactIsland)
+
+    // Another app's hold shows up without a hover once the island asks macOS again.
+    monitor.records = [
+        PowerAssertionRecord(processID: 9, processName: "caffeinate", applicationName: nil, kind: .preventsSystemSleep)
+    ]
+    viewModel.refreshKeepAwakeHolders()
+    #expect(viewModel.showsKeepAwakeOnCompactIsland)
+    #expect(viewModel.compactKeepAwakeAccessibilityLabel == "Kept awake by caffeinate")
+
+    monitor.records = []
+    viewModel.refreshKeepAwakeHolders()
+    #expect(!viewModel.showsKeepAwakeOnCompactIsland)
+}
+
+@MainActor
+@Test func claudeRowWithOneSessionOpensIt() {
+    let store = SessionBoardStore()
+    store.update { $0.start(Fixture.docs) }
     let navigator = SpyTerminalNavigator()
-    let (viewModel, _) = makeViewModel(store: store, navigator: navigator)
-    store.update { $0.markFinished(Fixture.docs.id) }
-    #expect(viewModel.claudeSummary == "2 working · 1 done")
+    let (viewModel, _, _) = makeViewModel(store: store, navigator: navigator)
+    #expect(viewModel.claudeSummary == "1 working")
+    #expect(!viewModel.claudeRowOpensSessionList)
 
     viewModel.hoverChanged(true)
     viewModel.openSessionFromStatusRow()
 
     #expect(navigator.shownSessions == [Fixture.docs.id])
     #expect(!viewModel.isHovering)
+    #expect(!viewModel.showsSessionList)
+}
+
+@MainActor
+@Test func claudeRowWithSeveralSessionsListsThemInsteadOfOpeningOne() {
+    let store = Fixture.storeWithStartedSessions()
+    let navigator = SpyTerminalNavigator()
+    let (viewModel, _, _) = makeViewModel(store: store, navigator: navigator)
+    store.update { $0.markFinished(Fixture.docs.id) }
+    #expect(viewModel.claudeSummary == "2 working · 1 done")
+    #expect(viewModel.claudeRowOpensSessionList)
+
+    viewModel.hoverChanged(true)
+    viewModel.openSessionFromStatusRow()
+
+    #expect(navigator.shownSessions.isEmpty)
+    #expect(viewModel.isHovering)
+    #expect(viewModel.showsSessionList)
+    #expect(viewModel.presentation == .status)
+    #expect(viewModel.panelSize == viewModel.layout.sessionListSize(rowCount: 3))
+    #expect(viewModel.sessionListItems.map(\.id) == [Fixture.docs.id, Fixture.api.id, Fixture.web.id])
+    #expect(viewModel.sessionListItems.map(\.detail) == ["Done", "Working", "Working"])
+}
+
+@MainActor
+@Test func choosingASessionInTheListOpensThatSessionAndClosesTheIsland() {
+    let store = Fixture.storeWithStartedSessions()
+    let navigator = SpyTerminalNavigator()
+    let (viewModel, _, _) = makeViewModel(store: store, navigator: navigator)
+    viewModel.hoverChanged(true)
+    viewModel.openSessionFromStatusRow()
+
+    viewModel.openSession(Fixture.web.id)
+
+    #expect(navigator.shownSessions == [Fixture.web.id])
+    #expect(!viewModel.isHovering)
+    #expect(!viewModel.showsSessionList)
+    viewModel.hoverChanged(true)
+    #expect(!viewModel.showsSessionList)
+}
+
+@MainActor
+@Test func theSessionListClosesWithBackOrWhenTheHoverEnds() {
+    let (viewModel, _, scheduler) = makeViewModel()
+    viewModel.hoverChanged(true)
+    viewModel.openSessionFromStatusRow()
+    viewModel.closeSessionList()
+    #expect(!viewModel.showsSessionList)
+    #expect(viewModel.panelSize == viewModel.layout.statusSize(rowCount: 3))
+
+    viewModel.openSessionFromStatusRow()
+    viewModel.hoverChanged(false)
+    scheduler.advance(by: IslandViewModel.collapseDelay)
+    viewModel.hoverChanged(true)
+    #expect(!viewModel.showsSessionList)
+}
+
+@MainActor
+@Test func theSessionListPutsWaitingSessionsFirstWithWhatTheyAsk() {
+    let store = Fixture.storeWithStartedSessions()
+    let (viewModel, _, _) = makeViewModel(store: store)
+    viewModel.hoverChanged(true)
+    viewModel.openSessionFromStatusRow()
+    Fixture.ask(Fixture.apiQuestion, in: store)
+    viewModel.snoozeFrontTicket()
+
+    let first = viewModel.sessionListItems.first
+    #expect(viewModel.showsSessionList)
+    #expect(first?.id == Fixture.api.id)
+    #expect(first?.activity == .waiting)
+    #expect(first?.detail == "Should I add a database migration for the new users table, or alter the existing one?")
+    #expect(first?.chip.isWaiting == true)
+}
+
+@MainActor
+@Test func aTicketTakesOverFromTheSessionList() {
+    let store = Fixture.storeWithStartedSessions()
+    let (viewModel, _, _) = makeViewModel(store: store)
+    viewModel.hoverChanged(true)
+    viewModel.openSessionFromStatusRow()
+
+    Fixture.ask(Fixture.webQuestion, in: store)
+
+    #expect(!viewModel.showsSessionList)
+    #expect(viewModel.isExpanded)
+}
+
+@MainActor
+@Test func theSessionListCountsSessionsItHasNoRoomFor() {
+    let store = SessionBoardStore()
+    store.update { board in
+        for index in 0..<8 {
+            board.start(
+                Session(
+                    id: SessionID("s\(index)"),
+                    name: "s\(index)",
+                    monogram: "S",
+                    color: ChipColor(hex: 0x888888),
+                    workingDirectory: "/tmp/s\(index)",
+                    host: HostEnvironment(claudeCodeEntrypoint: "claude-vscode")
+                )
+            )
+        }
+    }
+    let (viewModel, _, _) = makeViewModel(store: store)
+    viewModel.hoverChanged(true)
+    viewModel.openSessionFromStatusRow()
+
+    #expect(viewModel.sessionListItems.count == IslandLayout.maximumSessionListRows)
+    #expect(viewModel.sessionListSummary == "8 working · 2 more")
+    #expect(viewModel.sessionListItems.allSatisfy { $0.source == .visualStudioCodeExtension })
 }
 
 @MainActor
 @Test func claudeRowWithoutSessionsSaysSoAndOpensNothing() {
     let navigator = SpyTerminalNavigator()
-    let (viewModel, _) = makeViewModel(store: SessionBoardStore(), navigator: navigator)
+    let (viewModel, _, _) = makeViewModel(store: SessionBoardStore(), navigator: navigator)
 
     viewModel.openSessionFromStatusRow()
 
@@ -168,7 +308,7 @@ func keepAwakeTimeLeftRoundsUp(remaining: Duration, label: String) {
 @MainActor
 @Test func artworkIsDecodedOnceIntoASmallThumbnailWhenTheTrackChanges() throws {
     let mediaStore = MediaStore()
-    let (viewModel, _) = makeViewModel(mediaStore: mediaStore)
+    let (viewModel, _, _) = makeViewModel(mediaStore: mediaStore)
     #expect(viewModel.mediaArtwork == nil)
 
     let artwork = try Fixture.pngArtwork(side: 600)
@@ -186,7 +326,7 @@ func keepAwakeTimeLeftRoundsUp(remaining: Duration, label: String) {
 @MainActor
 @Test func compactIslandKeepsTheMediaWhilePausedAndDropsItWhenThePlayerQuits() {
     let mediaStore = MediaStore()
-    let (viewModel, _) = makeViewModel(store: SessionBoardStore(), mediaStore: mediaStore)
+    let (viewModel, _, _) = makeViewModel(store: SessionBoardStore(), mediaStore: mediaStore)
     viewModel.updateNotchSize(CGSize(width: 185, height: 32))
     #expect(!viewModel.showsMediaOnCompactIsland)
     #expect(viewModel.panelSize == viewModel.layout.quietSize)
@@ -214,7 +354,7 @@ func keepAwakeTimeLeftRoundsUp(remaining: Duration, label: String) {
 @MainActor
 @Test func artworkGivesTheWaveformAColourThatReadsOnBlack() throws {
     let mediaStore = MediaStore()
-    let (viewModel, _) = makeViewModel(mediaStore: mediaStore)
+    let (viewModel, _, _) = makeViewModel(mediaStore: mediaStore)
     #expect(viewModel.mediaAccent == nil)
 
     let track = Track(

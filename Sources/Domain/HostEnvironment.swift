@@ -62,3 +62,34 @@ public enum HostApplication: Equatable, Sendable {
         }
     }
 }
+
+/// The label a session wears on the island: the Claude Code extension in VS Code, the CLI in VS Code's
+/// integrated terminal, or the CLI in a terminal app.
+public enum SessionSource: Equatable, Sendable {
+    case visualStudioCodeExtension
+    case visualStudioCodeTerminal
+    case terminal
+
+    public var displayName: String {
+        switch self {
+        case .visualStudioCodeExtension: "Claude Code in VS Code"
+        case .visualStudioCodeTerminal: "VS Code terminal"
+        case .terminal: "Terminal"
+        }
+    }
+}
+
+extension HostApplication {
+    /// Any terminal app other than VS Code (Terminal, iTerm, Ghostty…) wears the terminal label.
+    public var source: SessionSource {
+        switch self {
+        case .visualStudioCodeExtension: .visualStudioCodeExtension
+        case .visualStudioCodeTerminal: .visualStudioCodeTerminal
+        case .terminal, .other: .terminal
+        }
+    }
+}
+
+extension Session {
+    public var source: SessionSource { host.application.source }
+}

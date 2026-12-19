@@ -42,7 +42,8 @@ final class CompositionRoot {
                 monitor: IOKitPowerAssertionMonitor(),
                 scheduler: scheduler
             ),
-            openSessionFromStatus: OpenSessionFromStatus(store: store, openTerminal: openTerminal)
+            openSessionFromStatus: OpenSessionFromStatus(store: store, openTerminal: openTerminal),
+            scheduler: scheduler
         )
     }
 

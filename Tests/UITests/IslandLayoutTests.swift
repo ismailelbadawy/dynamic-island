@@ -57,9 +57,22 @@ func theFixedCanvasHoldsEveryStateWithRoomToOvershoot(notchSize: CGSize?) {
         layout.bannerSize,
         layout.ticketSize(hasNextInLine: true, hasOptions: true, statusRowCount: 2),
         layout.statusSize(rowCount: 3),
+        layout.sessionListSize(rowCount: 40),
     ]
     for state in states {
         #expect(layout.canvasSize.width >= state.width + 2 * margin)
         #expect(layout.canvasSize.height >= state.height + margin)
     }
+}
+
+@Test func sessionListGrowsPerSessionUpToItsLimit() {
+    let layout = IslandLayout(notchSize: notch)
+    let two = layout.sessionListSize(rowCount: 2)
+    let three = layout.sessionListSize(rowCount: 3)
+
+    #expect(three.height - two.height == IslandLayout.sessionRowHeight)
+    #expect(
+        layout.sessionListSize(rowCount: 40)
+            == layout.sessionListSize(rowCount: IslandLayout.maximumSessionListRows)
+    )
 }

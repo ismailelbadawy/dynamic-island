@@ -7,12 +7,13 @@ import CoreGraphics
 public struct IslandLayout: Equatable, Sendable {
     /// Room beside the notch for the chips (left) and the waiting counter (right).
     public static let compactSideWidth: CGFloat = 112
-    /// Narrow room beside the notch for the quiet state's dot (left) and session count (right).
+    /// Narrow room beside the notch for the quiet state's dot and keep-awake cup (left) and session count (right).
     public static let quietSideWidth: CGFloat = 40
     public static let quietSizeWithoutNotch = CGSize(width: 72, height: 32)
-    /// Room beside the notch, while a track plays or is paused, for its artwork (left) and waveform (right).
-    public static let quietMediaSideWidth: CGFloat = 48
-    public static let quietMediaSizeWithoutNotch = CGSize(width: 112, height: 32)
+    /// Room beside the notch, while a track plays or is paused, for the session count and keep-awake cup (left)
+    /// and the track's artwork and waveform (right).
+    public static let quietMediaSideWidth: CGFloat = 54
+    public static let quietMediaSizeWithoutNotch = CGSize(width: 124, height: 32)
     public static let compactSizeWithoutNotch = CGSize(width: 210, height: 34)
     public static let bannerContentHeight: CGFloat = 40
     public static let ticketContentHeight: CGFloat = 176
@@ -25,6 +26,12 @@ public struct IslandLayout: Equatable, Sendable {
     public static let mediaRowHeight: CGFloat = 64
     /// Room above the first status row and below the last.
     public static let statusRowsVerticalPadding: CGFloat = 14
+    /// The session list's header: a back button, the Claude logo and the sessions' summary.
+    public static let sessionListHeaderHeight: CGFloat = 48
+    /// One session in the list: its chip, name, source label and what it is doing.
+    public static let sessionRowHeight: CGFloat = 46
+    /// The most sessions the list shows; the rest are counted in the header.
+    public static let maximumSessionListRows = 6
     private static let minimumStatusWidth: CGFloat = 420
     private static let minimumBannerWidth: CGFloat = 380
     private static let minimumTicketWidth: CGFloat = 430
@@ -82,6 +89,16 @@ public struct IslandLayout: Equatable, Sendable {
         )
     }
 
+    /// The hovered island while it lists the Claude Code sessions, `rowCount` of them.
+    public func sessionListSize(rowCount: Int) -> CGSize {
+        let rows = min(rowCount, Self.maximumSessionListRows)
+        return CGSize(
+            width: max(Self.minimumStatusWidth, compactSize.width),
+            height: contentTopInset + Self.sessionListHeaderHeight + CGFloat(rows) * Self.sessionRowHeight
+                + Self.statusRowsVerticalPadding
+        )
+    }
+
     /// Room around the largest state for the island's spring to overshoot into.
     public static let canvasOvershootMargin: CGFloat = 24
 
@@ -94,6 +111,7 @@ public struct IslandLayout: Equatable, Sendable {
             bannerSize,
             ticketSize(hasNextInLine: true, hasOptions: true, statusRowCount: IslandLayout.maximumTicketStatusRows),
             statusSize(rowCount: IslandLayout.maximumStatusRows),
+            sessionListSize(rowCount: IslandLayout.maximumSessionListRows),
         ]
         let margin = Self.canvasOvershootMargin
         return CGSize(

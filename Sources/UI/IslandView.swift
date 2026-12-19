@@ -43,6 +43,14 @@ public struct IslandView: View {
             // The banner layer keeps the last banner while it fades out.
             if let banner { shownBanner = banner }
         }
+        // Another app's hold (`caffeinate`, a video player) comes and goes on its own; asking macOS now and
+        // then keeps the closed island's cup honest without waiting for the next hover.
+        .task {
+            while !Task.isCancelled {
+                viewModel.refreshKeepAwakeHolders()
+                try? await Task.sleep(for: .seconds(20))
+            }
+        }
     }
 
     private enum Layer {
@@ -80,8 +88,22 @@ public struct IslandView: View {
         }
     }
 
-    /// The ticket for the front question, if any, above the status rows.
+    /// The ticket for the front question, if any, above the status rows; or the list of sessions.
+    @ViewBuilder
     private var hoveredContent: some View {
+        Group {
+            if viewModel.showsSessionList {
+                SessionListView(viewModel: viewModel)
+                    .transition(contentTransition)
+            } else {
+                ticketAndStatusRows
+                    .transition(contentTransition)
+            }
+        }
+        .padding(.top, viewModel.layout.contentTopInset)
+    }
+
+    private var ticketAndStatusRows: some View {
         VStack(spacing: 0) {
             if let ticket = viewModel.frontTicket {
                 VStack(spacing: 0) {
@@ -94,7 +116,6 @@ public struct IslandView: View {
             }
             StatusRowsView(viewModel: viewModel)
         }
-        .padding(.top, viewModel.layout.contentTopInset)
     }
 
     /// The old state fades and blurs out quickly while the shape starts to move, and the new one blurs and
@@ -127,41 +148,67 @@ public struct IslandView: View {
         }
     }
 
-    /// While a track plays or is paused: its artwork (and the working count) left of the notch, the waveform right.
+    /// While a track plays or is paused: the sessions (and the keep-awake cup) left of the notch, and the track's
+    /// artwork with its waveform right of it, so the artwork never sits beside the session count.
     @ViewBuilder
     private var quietMediaContent: some View {
         let leading = HStack(spacing: 5) {
-            CompactArtworkView(image: viewModel.mediaArtwork, isPlaying: viewModel.isMediaPlaying)
             if !viewModel.board.sessions.isEmpty {
-                Text(viewModel.workingSessionCountLabel)
-                    .font(.system(size: 12, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.quietGrey)
-                    .fixedSize()
+                HStack(spacing: 4) {
+                    Circle().fill(Color.quietGrey).frame(width: 6, height: 6)
+                    Text(viewModel.workingSessionCountLabel)
+                        .font(.system(size: 12, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.quietGrey)
+                        .fixedSize()
+                }
             }
+            keepAwakeCup
+        }
+        let trailing = HStack(spacing: 5) {
+            CompactArtworkView(image: viewModel.mediaArtwork, isPlaying: viewModel.isMediaPlaying)
+            compactWaveform
         }
         Group {
             if let notchSize = viewModel.layout.notchSize {
                 HStack(spacing: 0) {
                     leading.frame(width: IslandLayout.quietMediaSideWidth)
                     Color.clear.frame(width: notchSize.width)
-                    compactWaveform.frame(width: IslandLayout.quietMediaSideWidth)
+                    trailing.frame(width: IslandLayout.quietMediaSideWidth)
                 }
                 .frame(height: notchSize.height)
             } else {
                 HStack(spacing: 8) {
                     leading
                     Spacer(minLength: 0)
-                    compactWaveform
+                    trailing
                 }
                 .padding(.horizontal, 10)
                 .frame(height: IslandLayout.quietMediaSizeWithoutNotch.height)
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            "\(viewModel.compactMediaAccessibilityLabel). \(viewModel.workingSessionCountLabel) sessions working, nothing waiting"
-        )
+        .accessibilityLabel(quietAccessibilityLabel)
+    }
+
+    /// The sessions, the keep-awake state and the track, in the order the quiet island shows them.
+    private var quietAccessibilityLabel: String {
+        var parts = ["\(viewModel.workingSessionCountLabel) sessions working, nothing waiting"]
+        if viewModel.showsKeepAwakeOnCompactIsland {
+            parts.append(viewModel.compactKeepAwakeAccessibilityLabel)
+        }
+        if viewModel.showsMediaOnCompactIsland {
+            parts.append(viewModel.compactMediaAccessibilityLabel)
+        }
+        return parts.joined(separator: ". ")
+    }
+
+    /// A small cup while the Mac is kept awake: yellow for the island's own hold, orange for another app's.
+    @ViewBuilder
+    private var keepAwakeCup: some View {
+        if viewModel.showsKeepAwakeOnCompactIsland {
+            KeepAwakeCupView(look: viewModel.keepAwakeLook)
+        }
     }
 
     private var compactWaveform: some View {
@@ -182,7 +229,11 @@ public struct IslandView: View {
         Group {
             if let notchSize = viewModel.layout.notchSize {
                 HStack(spacing: 0) {
-                    dot.frame(width: IslandLayout.quietSideWidth)
+                    HStack(spacing: 5) {
+                        dot
+                        keepAwakeCup
+                    }
+                    .frame(width: IslandLayout.quietSideWidth)
                     Color.clear.frame(width: notchSize.width)
                     count.frame(width: IslandLayout.quietSideWidth)
                 }
@@ -191,12 +242,13 @@ public struct IslandView: View {
                 HStack(spacing: 8) {
                     dot
                     count
+                    keepAwakeCup
                 }
                 .frame(height: IslandLayout.quietSizeWithoutNotch.height)
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(viewModel.workingSessionCountLabel) sessions working, nothing waiting")
+        .accessibilityLabel(quietAccessibilityLabel)
     }
 
     @ViewBuilder
@@ -223,13 +275,18 @@ public struct IslandView: View {
         }
     }
 
-    /// The waveform, while a track plays or is paused, then the "N wait" counter.
+    /// The waveform, while a track plays or is paused, the keep-awake cup, then the "N wait" counter.
     private var trailingCompactItems: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             if viewModel.showsMediaOnCompactIsland {
                 compactWaveform
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(viewModel.compactMediaAccessibilityLabel)
+            }
+            if viewModel.showsKeepAwakeOnCompactIsland {
+                KeepAwakeCupView(look: viewModel.keepAwakeLook)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(viewModel.compactKeepAwakeAccessibilityLabel)
             }
             waitingCounter
         }
@@ -278,6 +335,7 @@ struct BannerView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white)
                 .fixedSize()
+            SessionSourceBadge(source: banner.session.source, side: 13)
             Text(banner.questionFirstLine)
                 .font(.system(size: 12))
                 .foregroundStyle(.white.opacity(0.75))
@@ -287,7 +345,10 @@ struct BannerView: View {
         }
         .padding(.horizontal, 18)
         .frame(height: IslandLayout.bannerContentHeight)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            "\(banner.session.name), \(banner.session.source.displayName): \(banner.questionFirstLine)"
+        )
     }
 }
 
@@ -323,7 +384,10 @@ struct TicketCardView: View {
                 HStack(spacing: 5) {
                     Text("next:")
                     ChipView(chip: miniChip(for: next), diameter: 13)
-                    Text("\(next.name) · question")
+                    Text(next.name)
+                    SessionSourceBadge(source: next.source, side: 11)
+                        .opacity(0.7)
+                    Text("· question")
                 }
                 .font(.system(size: 11))
                 .foregroundStyle(.white.opacity(0.45))
@@ -377,10 +441,11 @@ struct TicketCardView: View {
     private var header: some View {
         HStack(spacing: 8) {
             ChipView(chip: miniChip(for: ticket.session, isWaiting: true), diameter: 18)
-            Text("\(ticket.session.name) · \(ticket.session.host.application.displayName)")
+            Text(ticket.session.name)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
+            SessionSourceBadge(source: ticket.session.source, side: 14)
             Spacer(minLength: 12)
             // Ticks every second only while the card can be seen.
             TimelineView(.periodic(from: .now, by: isVisible ? 1 : 3600)) { _ in
@@ -472,6 +537,27 @@ struct IslandButtonStyle: ButtonStyle {
             )
             .opacity(configuration.isPressed ? 0.7 : 1)
             .contentShape(Capsule())
+    }
+}
+
+/// The keep-awake cup beside the notch, tinted like the hovered island's keep-awake row.
+struct KeepAwakeCupView: View {
+    let look: KeepAwakeLook
+
+    var body: some View {
+        Image(systemName: "cup.and.saucer.fill")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(color)
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+
+    private var color: Color {
+        switch look {
+        case .heldByIsland: .keepAwakeYellow
+        case .heldByAnotherApp: .keepAwakeOrange
+        case .off: .quietGrey
+        }
     }
 }
 

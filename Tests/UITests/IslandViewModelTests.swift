@@ -32,7 +32,8 @@ private struct IslandScenario {
             mediaStore: mediaStore,
             controlMedia: ControlMedia(store: mediaStore, controller: mediaController),
             keepMacAwake: keepMacAwake,
-            openSessionFromStatus: OpenSessionFromStatus(store: store, openTerminal: openTerminal)
+            openSessionFromStatus: OpenSessionFromStatus(store: store, openTerminal: openTerminal),
+            scheduler: scheduler
         )
     }
 }
@@ -104,9 +105,36 @@ private struct IslandScenario {
     scenario.viewModel.hoverChanged(true)
 
     scenario.viewModel.hoverChanged(false)
+    scenario.scheduler.advance(by: IslandViewModel.collapseDelay)
 
     #expect(!scenario.viewModel.isExpanded)
     #expect(scenario.viewModel.panelSize == scenario.viewModel.layout.compactSize)
+}
+
+@MainActor
+@Test func islandWaitsABeatAfterTheMouseLeavesBeforeCollapsing() {
+    let scenario = IslandScenario()
+    scenario.viewModel.hoverChanged(true)
+
+    scenario.viewModel.hoverChanged(false)
+    scenario.scheduler.advance(by: IslandViewModel.collapseDelay - .milliseconds(1))
+    #expect(scenario.viewModel.isShowingHoveredContent)
+
+    scenario.scheduler.advance(by: .milliseconds(1))
+    #expect(!scenario.viewModel.isShowingHoveredContent)
+}
+
+@MainActor
+@Test func returningWithinTheDelayKeepsTheIslandOpen() {
+    let scenario = IslandScenario()
+    scenario.viewModel.hoverChanged(true)
+
+    scenario.viewModel.hoverChanged(false)
+    scenario.scheduler.advance(by: .milliseconds(200))
+    scenario.viewModel.hoverChanged(true)
+    scenario.scheduler.advance(by: .seconds(1))
+
+    #expect(scenario.viewModel.isShowingHoveredContent)
 }
 
 @MainActor
@@ -229,6 +257,7 @@ private struct IslandScenario {
     scenario.viewModel.hoverChanged(true)
 
     scenario.viewModel.hoverChanged(false)
+    scenario.scheduler.advance(by: IslandViewModel.collapseDelay)
 
     #expect(scenario.viewModel.panelSize == scenario.viewModel.layout.bannerSize)
 }
@@ -264,6 +293,7 @@ private struct IslandScenario {
     scenario.viewModel.hoverChanged(true)
     scenario.viewModel.hoverChanged(true)
     scenario.viewModel.hoverChanged(false)
+    scenario.scheduler.advance(by: IslandViewModel.collapseDelay)
     scenario.scheduler.advance(by: .seconds(4))
 
     let layout = scenario.viewModel.layout

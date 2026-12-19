@@ -239,9 +239,7 @@ struct ClaudeRowView: View {
             viewModel.openSessionFromStatusRow()
         } label: {
             StatusRowLayout(title: "Claude Code", detail: viewModel.claudeSummary) {
-                Image(systemName: "apple.terminal")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(.white)
+                ClaudeLogo(side: 22, prefersDrawn: true)
                     .accessibilityHidden(true)
             } control: {
                 HStack(spacing: 4) {
@@ -261,7 +259,9 @@ struct ClaudeRowView: View {
         }
         .buttonStyle(PressableButtonStyle())
         .disabled(!viewModel.canOpenSessionFromStatus)
-        .accessibilityHint("Opens a Claude Code session")
+        .accessibilityHint(
+            viewModel.claudeRowOpensSessionList ? "Lists the Claude Code sessions" : "Opens the Claude Code session"
+        )
     }
 }
 
